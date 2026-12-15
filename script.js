@@ -8,7 +8,7 @@ const tabelaTaxasEntrega = {
     "monte valerio": 13, "ressaca": 10, "centro": 10, "silop": 10, "umuarama": 10,
     "sumare": 10, "anchieta": 10, "estufa 1": 10, "estufa 2": 10, "itagua": 10,
     "pq vivamar": 10, "praia grande": 15, "tenorio": 15, "acarau": 10, "pedreira alta": 10,
-    "pedreira baixa": 10, "pereque acu": 10, "taquaral": 13, "angelin": 13, "usina velha": 10, "sesmaria": 15, "sumidouro": 10
+    "pedreira baixa": 10, "pereque acu": 10, "taquaral": 13, "angelin": 13, "usina velha": 10, "sesmaria": 15,  "seis maria": 15, "sumidouro": 10
 };
 
 function normalizarTexto(texto) {

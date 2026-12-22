@@ -10,6 +10,53 @@ const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const statusConexaoEl = document.getElementById('status-conexao');
 
 // ==========================================
+// HELPERS DE CONFERÊNCIA PIX
+// ==========================================
+function ehPedidoPix(pedido) {
+    return !!(pedido.forma_pagamento && pedido.forma_pagamento.toLowerCase().includes('pix'));
+}
+
+function pixJaConfirmado(pedido) {
+    return !!(pedido.observacao && pedido.observacao.includes('[PIX CONFIRMADO]'));
+}
+
+function extrairTitularPix(obs) {
+    if (!obs) return '';
+    const match = obs.match(/Titular Pix:\s*([^|\]]+)/i);
+    return match ? match[1].trim() : '';
+}
+
+function limparObsVisual(obs) {
+    if (!obs) return 'Nenhuma';
+    const limpa = obs
+        .replace(/\[PIX CONFIRMADO\]/gi, '')
+        .replace(/Titular Pix:\s*[^|\]]+(\s*\|\s*)?/gi, '')
+        .replace(/^\s*\|\s*|\s*\|\s*$/g, '')
+        .trim();
+    return limpa || 'Nenhuma';
+}
+
+async function confirmarPixPedido(id, obsAtual) {
+    const base = obsAtual || '';
+    const novaObs = base.includes('[PIX CONFIRMADO]')
+        ? base
+        : (base && base !== 'Nenhuma' ? `${base} | [PIX CONFIRMADO]` : '[PIX CONFIRMADO]');
+
+    const { error } = await supabaseClient
+        .from('pedidos')
+        .update({ observacao: novaObs })
+        .eq('id', id);
+
+    if (error) {
+        console.error('Erro ao confirmar Pix:', error);
+        alert('Erro de conexão ao tentar confirmar o Pix.');
+        return;
+    }
+
+    carregarPedidosAtivos();
+}
+
+// ==========================================
 // LÓGICA DE RECONTAGEM DIÁRIA E INICIALIZAÇÃO
 // ==========================================
 let dataUltimoZerar = localStorage.getItem('dataUltimoZerar') || '1970-01-01T00:00:00.000Z';
@@ -236,23 +283,43 @@ function renderizarPedidos(pedidos) {
         card.className = `bg-white p-5 rounded-lg shadow border-l-4 ${corBorda} flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-4`;
         
         const numeroComanda = pedido.numero_diario || pedido.id;
+        const isPix = ehPedidoPix(pedido);
+        const pixConfirmado = pixJaConfirmado(pedido);
+        const titularPix = extrairTitularPix(pedido.observacao);
+        const obsVisual = limparObsVisual(pedido.observacao);
+
+        const seloPix = isPix
+            ? (pixConfirmado
+                ? '<span class="text-xs bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">🟢 Pix Confirmado</span>'
+                : '<span class="text-xs bg-yellow-100 text-yellow-900 px-2 py-0.5 rounded font-bold border border-yellow-300">🟡 Pix a conferir</span>')
+            : '';
+
+        const linhaTitularPix = isPix
+            ? '<p class="text-amber-800 text-sm mt-1">🏦 Titular do Pix: <strong>' + (titularPix || 'Mesmo do pedido / Não informado') + '</strong></p>'
+            : '';
+
+        const botaoConfirmarPix = isPix && !pixConfirmado
+            ? '<button type="button" class="btn-confirmar-pix bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded text-sm transition shadow">✅ Confirmar Pix</button>'
+            : '';
         
         const borda = pedido.borda && pedido.borda !== 'Sem Borda' ? `<br>🧀 <b>Borda:</b> ${pedido.borda}` : '';
         const bebida = pedido.bebida && pedido.bebida !== 'Sem Bebida' ? `<br>🥤 <b>Bebida:</b> ${pedido.bebida}` : '';
-        const obs = pedido.observacao && pedido.observacao !== 'Nenhuma' ? `<br>⚠️ <b>Obs:</b> ${pedido.observacao}` : '';
+        const obs = obsVisual && obsVisual !== 'Nenhuma' ? `<br>⚠️ <b>Obs:</b> ${obsVisual}` : '';
         const taxaFrete = pedido.taxa_entrega ? `<br>🛵 <b>Taxa Entrega:</b> R$ ${parseFloat(pedido.taxa_entrega).toFixed(2).replace('.', ',')}` : '';
         const valorFormatado = pedido.valor_total ? parseFloat(pedido.valor_total).toFixed(2).replace('.', ',') : '0,00';
         
         card.innerHTML = 
             '<div>' +
-                '<div class="flex items-center gap-2">' +
+                '<div class="flex flex-wrap items-center gap-2">' +
                     '<span class="font-bold text-lg text-gray-800">Pedido #' + numeroComanda + '</span>' +
                     '<span class="text-xs bg-gray-200 text-gray-700 px-2 py-0.5 rounded">' + new Date(pedido.created_at).toLocaleTimeString() + '</span>' +
+                    seloPix +
                 '</div>' +
                 '<p class="text-gray-700 font-semibold mt-1">👤 Cliente: ' + (pedido.cliente_nome || 'Não informado') + '</p>' +
                 '<p class="text-gray-700 text-sm mt-1">📞 Telefone: <strong>' + (pedido.telefone || 'Não informado') + '</strong></p>' +
                 '<p class="text-gray-600 text-sm mt-1">📍 Endereço: ' + (pedido.endereco || '') + ' - Bairro: ' + (pedido.bairro || '') + '</p>' +
                 '<p class="text-gray-600 text-sm mt-1">💳 Pagamento: ' + (pedido.forma_pagamento || '') + '</p>' +
+                linhaTitularPix +
                 '<p class="text-red-600 font-bold mt-1">💰 Total: R$ ' + valorFormatado + '</p>' +
                 '<div class="bg-gray-50 p-3 rounded mt-3 text-sm text-gray-800 border">' +
                     '<strong>Itens do Pedido:</strong><br>' + 
@@ -266,9 +333,13 @@ function renderizarPedidos(pedidos) {
                     '<option value="preparando" ' + (pedido.status === 'preparando' ? 'selected' : '') + '>🍕 Em Preparação</option>' +
                     '<option value="entrega" ' + (pedido.status === 'entrega' ? 'selected' : '') + '>🛵 Saiu para Entrega</option>' +
                 '</select>' +
+                botaoConfirmarPix +
                 '<button class="btn-imp bg-blue-600 hover:bg-blue-700 text-white font-medium px-4 py-2 rounded text-sm transition shadow">🖨️ Imprimir Comanda</button>' +
                 '<button class="btn-concluir bg-green-600 hover:bg-green-700 text-white font-medium px-4 py-2 rounded text-sm transition shadow">✅ Concluir / Finalizar</button>' +
             '</div>';
+
+        const btnConfirmarPix = card.querySelector('.btn-confirmar-pix');
+        if (btnConfirmarPix) btnConfirmarPix.onclick = () => confirmarPixPedido(pedido.id, pedido.observacao);
 
         const btnImp = card.querySelector('.btn-imp');
         if (btnImp) btnImp.onclick = () => imprimirPedido(pedido, numeroComanda);
@@ -317,6 +388,10 @@ function imprimirPedido(pedido, numeroDiario) {
     }
     
     const valorFormatado = pedido.valor_total ? parseFloat(pedido.valor_total).toFixed(2).replace('.', ',') : '0,00';
+    const isPix = ehPedidoPix(pedido);
+    const pixConfirmado = pixJaConfirmado(pedido);
+    const titularPix = extrairTitularPix(pedido.observacao);
+    const obsVisual = limparObsVisual(pedido.observacao);
 
     function quebrarTexto(texto, tamanhoMax) {
         let palavras = texto.split(' ');
@@ -348,7 +423,6 @@ function imprimirPedido(pedido, numeroDiario) {
             let pedacosSabor = quebrarTexto(textoSabor, larguraMaximaLinha);
             pedacosSabor.forEach(p => linhasItens.push(p));
 
-            // CORREÇÃO APLICADA AQUI: Exibe "BORDA:" em vez de "ADICIONAL:"
             if (bordas[index]) {
                 let nomeBorda = bordas[index].includes(':') ? bordas[index].split(':').pop().trim() : bordas[index];
                 if (nomeBorda.toUpperCase() !== 'SEM BORDA' && nomeBorda.toUpperCase() !== 'TRADICIONAL') {
@@ -388,9 +462,9 @@ function imprimirPedido(pedido, numeroDiario) {
         linhasItens.push("TAXA ENTREGA: R$ " + parseFloat(pedido.taxa_entrega).toFixed(2).replace('.', ','));
     }
 
-    if (pedido.observacao && pedido.observacao !== 'Nenhuma') {
+    if (obsVisual && obsVisual !== 'Nenhuma') {
         if (linhasItens.length > 0) linhasItens.push("");
-        let textoObs = "OBS: " + pedido.observacao.toUpperCase();
+        let textoObs = "OBS: " + obsVisual.toUpperCase();
         let pedacosObs = quebrarTexto(textoObs, larguraMaximaLinha);
         pedacosObs.forEach(p => linhasItens.push(p));
     }
@@ -447,6 +521,8 @@ function imprimirPedido(pedido, numeroDiario) {
             "<div class='box-itens'>" + htmlItensTexto + "</div>" +
             "<div class='divider'></div>" +
             "<p><b>Forma de Pagamento:</b><br>" + (pedido.forma_pagamento || '') + "</p>" +
+            (isPix ? "<p><b>Status Pix:</b> " + (pixConfirmado ? "CONFIRMADO" : "A CONFERIR") + "</p>" : "") +
+            (isPix && titularPix ? "<p><b>Titular Pix:</b> " + titularPix + "</p>" : "") +
             "<p align='right' style='font-size: 13px;'><b>TOTAL: R$ " + valorFormatado + "</b></p>" +
             "<div class='divider'></div>" +
             "<p style='text-align: center;'><i>Impresso via Sistema Web</i></p>" +

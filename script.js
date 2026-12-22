@@ -11,6 +11,9 @@ const tabelaTaxasEntrega = {
     "pedreira baixa": 10, "pereque acu": 10, "taquaral": 13, "angelin": 13, "usina velha": 10, "sesmaria": 15, "seis maria": 15, "sumidouro": 10
 };
 
+const WHATSAPP_PIZZARIA = '5512996353271';
+const CHAVE_PIX_PADRAO = '12996353271';
+
 function normalizarTexto(texto) {
     return texto ? texto.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim() : "";
 }
@@ -25,6 +28,15 @@ function formatarNomeBairro(chave) {
     };
     if (especiais[chave]) return especiais[chave];
     return chave.replace(/\b\w/g, l => l.toUpperCase());
+}
+
+function montarLinkComprovanteZap(numeroComanda, nomeCliente, valor, titularPix) {
+    const titularLinha = titularPix ? `\n*Titular do Pix:* ${titularPix}` : '';
+    const msg =
+        `Olá! Segue o comprovante do *Pedido #${numeroComanda}* (Pizzaria Baratela).\n` +
+        `*Cliente:* ${nomeCliente}${titularLinha}\n` +
+        `*Valor:* R$ ${Number(valor || 0).toFixed(2).replace('.', ',')}`;
+    return `https://wa.me/${WHATSAPP_PIZZARIA}?text=${encodeURIComponent(msg)}`;
 }
 
 // Catálogo dinâmico alimentado pelo Supabase
@@ -50,7 +62,7 @@ async function carregarCardapioDoBanco() {
 function verificarPix() {
     const metodo = document.getElementById('paymentMethod')?.value;
     const areaPix = document.getElementById('areaPix');
-    if (areaPix) areaPix.style.display = (metodo === 'Pix') ? 'block' : 'none';
+    if (areaPix) areaPix.style.display = (metodo === 'Pix' || (metodo && metodo.toLowerCase().includes('pix'))) ? 'block' : 'none';
 }
 
 window.alternarTipoPedido = function() {
@@ -100,9 +112,26 @@ document.addEventListener("DOMContentLoaded", function() {
     const containerSabores = document.getElementById('containerSaboresDinamicos');
     const selectBebida = document.getElementById('pizzaBebida');
     const inputBairro = document.getElementById('clientNeighborhood');
+    const selectPagamento = document.getElementById('paymentMethod');
     const spanTotal = document.getElementById('valorTotalExibicao'); 
     const exibicaoPix = document.getElementById('valorPixExibicao');
     const spanTaxaVisual = document.getElementById('textoTaxaEntrega');
+    const spanTaxaResumo = document.getElementById('textoTaxaEntregaResumo');
+
+    document.getElementById('btnCopiarPix')?.addEventListener('click', async () => {
+        const chave = document.getElementById('chavePixTexto')?.textContent.trim() || CHAVE_PIX_PADRAO;
+        try {
+            await navigator.clipboard.writeText(chave);
+            alert('Chave Pix copiada!');
+        } catch {
+            alert('Copie a chave manualmente: ' + chave);
+        }
+    });
+
+    if (selectPagamento) {
+        selectPagamento.addEventListener('change', verificarPix);
+        verificarPix();
+    }
 
     function popularSelectBairros() {
         if (!inputBairro || inputBairro.tagName !== 'SELECT') return;
@@ -240,17 +269,30 @@ document.addEventListener("DOMContentLoaded", function() {
         if (spanTotal) spanTotal.innerText = valorFinalTotal.toFixed(2).replace('.', ',');
         if (exibicaoPix) exibicaoPix.innerText = valorFinalTotal.toFixed(2).replace('.', ',');
 
+        let textoTaxaHtml = '';
+        let corTaxa = '#888';
+
+        if (tipoPedido === 'retirada') {
+            textoTaxaHtml = `Retirada no Local: <strong>Grátis (R$ 0,00)</strong>`;
+            corTaxa = '#27ae60';
+        } else if (taxaEntregaAtual > 0) {
+            textoTaxaHtml = `Taxa de entrega: <strong>R$ ${taxaEntregaAtual.toFixed(2).replace('.', ',')}</strong>`;
+            corTaxa = '#333';
+        } else if (inputBairro && inputBairro.value.trim() === "") {
+            textoTaxaHtml = `Selecione o bairro para calcular a taxa de entrega`;
+            corTaxa = '#888';
+        } else {
+            textoTaxaHtml = `Taxa de entrega: <strong>Grátis / A combinar</strong>`;
+            corTaxa = '#27ae60';
+        }
+
         if (spanTaxaVisual) {
-            if (tipoPedido === 'retirada') {
-                spanTaxaVisual.innerHTML = `Retirada no Local: <strong>Grátis (R$ 0,00)</strong>`;
-                spanTaxaVisual.style.color = "#27ae60";
-            } else if (taxaEntregaAtual > 0) {
-                spanTaxaVisual.innerHTML = `Taxa de entrega: <strong>R$ ${taxaEntregaAtual.toFixed(2).replace('.', ',')}</strong>`;
-                spanTaxaVisual.style.color = "#333";
-            } else {
-                spanTaxaVisual.innerHTML = (inputBairro && inputBairro.value.trim() === "") ? `Selecione o bairro para calcular a taxa de entrega` : `Taxa de entrega: <strong>Grátis / A combinar</strong>`;
-                spanTaxaVisual.style.color = (inputBairro && inputBairro.value.trim() === "") ? "#888" : "#27ae60";
-            }
+            spanTaxaVisual.innerHTML = textoTaxaHtml;
+            spanTaxaVisual.style.color = corTaxa;
+        }
+        if (spanTaxaResumo) {
+            spanTaxaResumo.innerHTML = textoTaxaHtml;
+            spanTaxaResumo.style.color = corTaxa;
         }
     };
 
@@ -259,72 +301,193 @@ document.addEventListener("DOMContentLoaded", function() {
     if (inputBairro) inputBairro.addEventListener('change', calcularTotalGeral);
 });
 
-// Envio de Pedido e Rastreio
+// Envio de Pedido, Trava do Pix e Rastreio
 document.addEventListener("DOMContentLoaded", function() {
     const form = document.getElementById('pizzaOrderForm');
     const areaPix = document.getElementById('areaPix');
     const telaRastreio = document.getElementById('telaRastreio');
     const containerSabores = document.getElementById('containerSaboresDinamicos');
 
+    function abrirTelaTravaPix(dados) {
+        if (form) form.style.display = 'none';
+        if (areaPix) areaPix.style.display = 'none';
+        if (telaRastreio) telaRastreio.style.display = 'none';
+
+        let modal = document.getElementById('travaPixBaratella');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'travaPixBaratella';
+            modal.style.cssText = 'max-width:480px;margin:24px auto;padding:24px;background:#fff;border:2px solid #f59e0b;border-radius:16px;box-shadow:0 12px 30px rgba(0,0,0,.15);text-align:center;';
+            document.body.appendChild(modal);
+        }
+
+        const chave = document.getElementById('chavePixTexto')?.textContent.trim() || CHAVE_PIX_PADRAO;
+        const linkZap = montarLinkComprovanteZap(dados.numero, dados.nome, dados.valor, dados.titular);
+
+        modal.innerHTML = `
+            <p style="font-size:12px;font-weight:800;color:#b45309;text-transform:uppercase;margin:0 0 6px;">Pedido #${dados.numero} registrado</p>
+            <h3 style="margin:0 0 10px;font-size:20px;color:#111;">Confirme o Pix para liberar o forno</h3>
+            <p style="margin:0 0 14px;font-size:14px;color:#444;">
+                Valor: <strong>R$ ${Number(dados.valor || 0).toFixed(2).replace('.', ',')}</strong><br>
+                Chave: <strong id="chaveModalPix">${chave}</strong>
+                ${dados.titular ? `<br>Titular informado: <strong>${dados.titular}</strong>` : ''}
+            </p>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+                <button type="button" id="btnCopiarModalPix" style="padding:12px;border-radius:10px;border:1px solid #d97706;background:#fef3c7;color:#92400e;font-weight:700;cursor:pointer;">
+                    📋 Copiar Chave Pix
+                </button>
+                <a href="${linkZap}" target="_blank" style="padding:13px;border-radius:10px;background:#16a34a;color:#fff;text-decoration:none;font-weight:800;">
+                    📲 Enviar Comprovante no WhatsApp
+                </a>
+                <button type="button" id="btnLiberarRastreioPix" style="padding:11px;border-radius:10px;border:none;background:#b30000;color:#fff;font-weight:700;cursor:pointer;">
+                    Já enviei o comprovante → Acompanhar pedido
+                </button>
+            </div>
+        `;
+
+        modal.querySelector('#btnCopiarModalPix').onclick = async () => {
+            try {
+                await navigator.clipboard.writeText(chave);
+                alert('Chave Pix copiada!');
+            } catch {
+                alert('Copie a chave manualmente: ' + chave);
+            }
+        };
+
+        modal.querySelector('#btnLiberarRastreioPix').onclick = () => {
+            localStorage.removeItem('pixPendenteBaratella');
+            modal.remove();
+            verificarStatusAnterior(dados.id);
+        };
+    }
+
+    const pixPendenteRaw = localStorage.getItem('pixPendenteBaratella');
     const pedidoSalvo = localStorage.getItem('meuPedidoBaratella');
-    if (pedidoSalvo) verificarStatusAnterior(pedidoSalvo);
+
+    if (pixPendenteRaw) {
+        try {
+            const dadosPix = JSON.parse(pixPendenteRaw);
+            abrirTelaTravaPix(dadosPix);
+        } catch {
+            localStorage.removeItem('pixPendenteBaratella');
+            if (pedidoSalvo) verificarStatusAnterior(pedidoSalvo);
+        }
+    } else if (pedidoSalvo) {
+        verificarStatusAnterior(pedidoSalvo);
+    }
 
     async function verificarStatusAnterior(id) {
-        if(form) form.style.display = 'none';
-        if(areaPix) areaPix.style.display = 'none';
-        if(telaRastreio) telaRastreio.style.display = 'block';
+        const travaEl = document.getElementById('travaPixBaratella');
+        if (travaEl) travaEl.remove();
+        if (form) form.style.display = 'none';
+        if (areaPix) areaPix.style.display = 'none';
+        if (telaRastreio) {
+            telaRastreio.style.display = 'block';
+            telaRastreio.style.visibility = 'visible';
+            telaRastreio.style.opacity = '1';
+        }
 
-        const { data } = await supabaseClient.from('pedidos').select('status, numero_diario').eq('id', id).single();
-        if (data) {
-            atualizarVisualRastreio(data.status);
-            const spanNumCliente = document.getElementById('numeroPedidoCliente');
-            if (spanNumCliente && data.numero_diario) spanNumCliente.innerText = `#` + data.numero_diario;
-            
-            if (data.status === 'concluido') {
-                localStorage.removeItem('meuPedidoBaratella');
-                if (!document.getElementById('btnNovoPedido')) {
-                    telaRastreio.innerHTML += `
-                        <div style="text-align: center; margin-top: 20px;">
-                            <p style="color: #10b981; font-weight: bold; margin-bottom: 10px;">O seu pedido foi entregue com sucesso! Bom apetite!</p>
-                            <button id="btnNovoPedido" onclick="localStorage.removeItem('meuPedidoBaratella'); window.location.reload();" style="padding: 12px 24px; background: #b30000; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 16px;">Fazer Novo Pedido</button>
-                        </div>
+        async function sincronizarStatus() {
+            const { data, error } = await supabaseClient
+                .from('pedidos')
+                .select('status, numero_diario, cliente_nome, forma_pagamento, valor_total, observacao')
+                .eq('id', id)
+                .maybeSingle();
+
+            if (error) return;
+
+            if (data) {
+                atualizarVisualRastreio(data.status);
+                const spanNumCliente = document.getElementById('numeroPedidoCliente');
+                if (spanNumCliente && data.numero_diario) spanNumCliente.innerText = `#` + data.numero_diario;
+
+                const ehPix = data.forma_pagamento && data.forma_pagamento.toLowerCase().includes('pix');
+                if (ehPix && data.status !== 'concluido' && !document.getElementById('boxComprovantePix')) {
+                    const titularMatch = (data.observacao || '').match(/Titular Pix:\s*([^|]+)/i);
+                    const titularPix = titularMatch ? titularMatch[1].trim() : '';
+                    const linkZap = montarLinkComprovanteZap(data.numero_diario || id, data.cliente_nome || '', data.valor_total || 0, titularPix);
+                    const box = document.createElement('div');
+                    box.id = 'boxComprovantePix';
+                    box.style.cssText = 'margin-top: 20px; padding: 14px; background: #fffbeb; border: 1px solid #f59e0b; border-radius: 10px; text-align: center;';
+                    box.innerHTML = `
+                        <p style="font-weight: bold; color: #92400e; margin-bottom: 8px;">Pagamento via Pix — Confirme seu pedido</p>
+                        <p style="font-size: 13px; color: #555; margin-bottom: 12px;">Caso ainda não tenha enviado, mande o comprovante no WhatsApp:</p>
+                        <a href="${linkZap}" target="_blank" style="display: inline-block; padding: 10px 18px; background: #16a34a; color: white; text-decoration: none; border-radius: 8px; font-weight: bold;">
+                            Enviar Comprovante no WhatsApp
+                        </a>
                     `;
+                    telaRastreio.appendChild(box);
+                }
+
+                if (data.status === 'concluido') {
+                    localStorage.removeItem('meuPedidoBaratella');
+                    localStorage.removeItem('pixPendenteBaratella');
+                    if (window.__timerRastreioBaratela) clearInterval(window.__timerRastreioBaratela);
+                    if (!document.getElementById('btnNovoPedido')) {
+                        telaRastreio.innerHTML += `
+                            <div style="text-align: center; margin-top: 20px;">
+                                <p style="color: #10b981; font-weight: bold; margin-bottom: 10px;">O seu pedido foi entregue com sucesso! Bom apetite!</p>
+                                <button id="btnNovoPedido" onclick="localStorage.removeItem('meuPedidoBaratella'); localStorage.removeItem('pixPendenteBaratella'); window.location.reload();" style="padding: 12px 24px; background: #b30000; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 16px;">Fazer Novo Pedido</button>
+                            </div>
+                        `;
+                    }
                 }
             } else {
-                supabaseClient.channel('rastreio-' + id)
-                    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'pedidos', filter: 'id=eq.' + id }, payload => {
-                        const novoStatus = payload.new.status;
-                        atualizarVisualRastreio(novoStatus);
-                        if (spanNumCliente && payload.new.numero_diario) spanNumCliente.innerText = `#` + payload.new.numero_diario;
-                        if(novoStatus === 'concluido') {
-                            localStorage.removeItem('meuPedidoBaratella');
-                            if (!document.getElementById('btnNovoPedido')) {
-                                telaRastreio.innerHTML += `
-                                    <div style="text-align: center; margin-top: 20px;">
-                                        <p style="color: #10b981; font-weight: bold; margin-bottom: 10px;">O seu pedido foi entregue com sucesso! Bom apetite!</p>
-                                        <button id="btnNovoPedido" onclick="localStorage.removeItem('meuPedidoBaratella'); window.location.reload();" style="padding: 12px 24px; background: #b30000; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 16px;">Fazer Novo Pedido</button>
-                                    </div>
-                                `;
-                            }
-                        }
-                    }).subscribe();
+                localStorage.removeItem('meuPedidoBaratella');
+                localStorage.removeItem('pixPendenteBaratella');
+                window.location.reload();
             }
-        } else {
-            localStorage.removeItem('meuPedidoBaratella');
-            window.location.reload();
         }
+
+        await sincronizarStatus();
+
+        supabaseClient
+            .channel('rastreio-' + id)
+            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'pedidos', filter: 'id=eq.' + id }, payload => {
+                const novoStatus = payload.new.status;
+                atualizarVisualRastreio(novoStatus);
+                const spanNumCliente = document.getElementById('numeroPedidoCliente');
+                if (spanNumCliente && payload.new.numero_diario) spanNumCliente.innerText = `#` + payload.new.numero_diario;
+                if (novoStatus === 'concluido') {
+                    localStorage.removeItem('meuPedidoBaratella');
+                    localStorage.removeItem('pixPendenteBaratella');
+                    if (window.__timerRastreioBaratela) clearInterval(window.__timerRastreioBaratela);
+                    if (!document.getElementById('btnNovoPedido')) {
+                        telaRastreio.innerHTML += `
+                            <div style="text-align: center; margin-top: 20px;">
+                                <p style="color: #10b981; font-weight: bold; margin-bottom: 10px;">O seu pedido foi entregue com sucesso! Bom apetite!</p>
+                                <button id="btnNovoPedido" onclick="localStorage.removeItem('meuPedidoBaratella'); localStorage.removeItem('pixPendenteBaratella'); window.location.reload();" style="padding: 12px 24px; background: #b30000; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 16px;">Fazer Novo Pedido</button>
+                            </div>
+                        `;
+                    }
+                }
+            }).subscribe();
+
+        if (window.__timerRastreioBaratela) clearInterval(window.__timerRastreioBaratela);
+        window.__timerRastreioBaratela = setInterval(sincronizarStatus, 5000);
     }
 
     if (form) {
         form.addEventListener('submit', async function(event) {
             event.preventDefault();
+            const formaPagamento = document.getElementById('paymentMethod').value;
+            const ehPix = formaPagamento && formaPagamento.toLowerCase().includes('pix');
+
+            if (ehPix) {
+                const checkPix = document.getElementById('pixConfirmadoCliente');
+                if (checkPix && !checkPix.checked) {
+                    alert("Por favor, marque que está ciente de que o pedido só será confirmado após o envio do comprovante no WhatsApp.");
+                    return;
+                }
+            }
+
             const nomeCliente = document.getElementById('clientName').value.trim();
             const telefoneCliente = document.getElementById('clientPhone')?.value.trim() || ''; 
             const quantidade = document.getElementById('pizzaQuantity').value;
             const endereco = document.getElementById('clientAddress').value.trim();
             const bairroBruto = document.getElementById('clientNeighborhood').value.trim();
             const bairro = bairroBruto === 'Balcão' ? 'Balcão' : formatarNomeBairro(bairroBruto);
-            const formaPagamento = document.getElementById('paymentMethod').value;
+            const titularPix = ehPix ? (document.getElementById('pixTitular')?.value.trim() || '') : '';
             
             let saboresArray = [];
             let bordasArray = []; 
@@ -351,7 +514,10 @@ document.addEventListener("DOMContentLoaded", function() {
             const saborFinal = saboresArray.join(' | ');
             const bordaFinal = bordasArray.join(' | '); 
             const bebidaEscolhida = document.getElementById('pizzaBebida').value;
-            const obs = document.getElementById('pizzaObservacao')?.value.trim() || 'Nenhuma';
+            const obsBase = document.getElementById('pizzaObservacao')?.value.trim() || '';
+            const obs = titularPix
+                ? `Titular Pix: ${titularPix}${obsBase ? ' | ' + obsBase : ''}`
+                : (obsBase || 'Nenhuma');
 
             const botaoEnvio = form.querySelector('.btn-checkout');
             if(botaoEnvio) { botaoEnvio.innerHTML = "<span>Enviando...</span>"; botaoEnvio.disabled = true; }
@@ -373,7 +539,20 @@ document.addEventListener("DOMContentLoaded", function() {
             } else {
                 const pedidoId = data[0].id;
                 localStorage.setItem('meuPedidoBaratella', pedidoId);
-                verificarStatusAnterior(pedidoId);
+
+                if (ehPix) {
+                    const dadosPix = {
+                        id: pedidoId,
+                        numero: proximoNumero,
+                        nome: nomeCliente,
+                        valor: valorFinalTotal,
+                        titular: titularPix
+                    };
+                    localStorage.setItem('pixPendenteBaratella', JSON.stringify(dadosPix));
+                    abrirTelaTravaPix(dadosPix);
+                } else {
+                    verificarStatusAnterior(pedidoId);
+                }
             }
         });
     }

@@ -8,11 +8,23 @@ const tabelaTaxasEntrega = {
     "monte valerio": 13, "ressaca": 10, "centro": 10, "silop": 10, "umuarama": 10,
     "sumare": 10, "anchieta": 10, "estufa 1": 10, "estufa 2": 10, "itagua": 10,
     "pq vivamar": 10, "praia grande": 15, "tenorio": 15, "acarau": 10, "pedreira alta": 10,
-    "pedreira baixa": 10, "pereque acu": 10, "taquaral": 13, "angelin": 13, "usina velha": 10, "sesmaria": 15,  "seis maria": 15, "sumidouro": 10
+    "pedreira baixa": 10, "pereque acu": 10, "taquaral": 13, "angelin": 13, "usina velha": 10, "sesmaria": 15, "seis maria": 15, "sumidouro": 10
 };
 
 function normalizarTexto(texto) {
     return texto ? texto.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim() : "";
+}
+
+function formatarNomeBairro(chave) {
+    const especiais = {
+        "cdhu": "CDHU",
+        "emdurb": "EMDURB",
+        "jd carolina": "Jd. Carolina",
+        "pq vivamar": "Pq. Vivamar",
+        "silop": "SILOP"
+    };
+    if (especiais[chave]) return especiais[chave];
+    return chave.replace(/\b\w/g, l => l.toUpperCase());
 }
 
 // Catálogo dinâmico alimentado pelo Supabase
@@ -57,7 +69,9 @@ window.alternarTipoPedido = function() {
         }
         if (inputBairro) {
             inputBairro.required = false;
-            if (!inputBairro.dataset.valorAntigo) inputBairro.dataset.valorAntigo = inputBairro.value;
+            if (inputBairro.value && inputBairro.value !== 'Balcão') {
+                inputBairro.dataset.valorAntigo = inputBairro.value;
+            }
             inputBairro.value = 'Balcão';
         }
     } else {
@@ -68,7 +82,9 @@ window.alternarTipoPedido = function() {
         }
         if (inputBairro) {
             inputBairro.required = true;
-            inputBairro.value = inputBairro.dataset.valorAntigo || '';
+            inputBairro.value = (inputBairro.dataset.valorAntigo && inputBairro.dataset.valorAntigo !== 'Balcão')
+                ? inputBairro.dataset.valorAntigo
+                : '';
         }
     }
     if (typeof calcularTotalGeral === 'function') calcularTotalGeral();
@@ -87,6 +103,34 @@ document.addEventListener("DOMContentLoaded", function() {
     const spanTotal = document.getElementById('valorTotalExibicao'); 
     const exibicaoPix = document.getElementById('valorPixExibicao');
     const spanTaxaVisual = document.getElementById('textoTaxaEntrega');
+
+    function popularSelectBairros() {
+        if (!inputBairro || inputBairro.tagName !== 'SELECT') return;
+        const valorAtual = inputBairro.value;
+
+        inputBairro.innerHTML = `<option value="" disabled selected>Escolha o bairro...</option>`;
+
+        Object.entries(tabelaTaxasEntrega)
+            .sort((a, b) => formatarNomeBairro(a[0]).localeCompare(formatarNomeBairro(b[0]), 'pt-BR'))
+            .forEach(([chave, taxa]) => {
+                const opt = document.createElement('option');
+                opt.value = chave;
+                opt.dataset.taxa = taxa;
+                opt.textContent = `${formatarNomeBairro(chave)} - R$ ${Number(taxa).toFixed(2).replace('.', ',')}`;
+                inputBairro.appendChild(opt);
+            });
+
+        const optBalcao = document.createElement('option');
+        optBalcao.value = 'Balcão';
+        optBalcao.dataset.taxa = '0';
+        optBalcao.textContent = 'Balcão (Retirada)';
+        optBalcao.hidden = true;
+        inputBairro.appendChild(optBalcao);
+
+        if (valorAtual) inputBairro.value = valorAtual;
+    }
+
+    popularSelectBairros();
 
     window.gerarCamposDeSabores = function() {
         if (!containerSabores || !inputQuantidade) return;
@@ -183,12 +227,10 @@ document.addEventListener("DOMContentLoaded", function() {
         const tipoPedido = tipoPedidoEl ? tipoPedidoEl.value : 'entrega';
 
         taxaEntregaAtual = 0;
-        if (tipoPedido === 'entrega' && inputBairro) {
-            const bairroDigitado = normalizarTexto(inputBairro.value);
-            if (bairroDigitado.includes("cachoeira") && bairroDigitado.includes("macacos")) {
-                taxaEntregaAtual = 10;
-            } else if (tabelaTaxasEntrega.hasOwnProperty(bairroDigitado)) {
-                taxaEntregaAtual = tabelaTaxasEntrega[bairroDigitado];
+        if (tipoPedido === 'entrega' && inputBairro && inputBairro.value && inputBairro.value !== 'Balcão') {
+            const bairroSelecionado = normalizarTexto(inputBairro.value);
+            if (tabelaTaxasEntrega.hasOwnProperty(bairroSelecionado)) {
+                taxaEntregaAtual = tabelaTaxasEntrega[bairroSelecionado];
             }
         }
 
@@ -206,7 +248,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 spanTaxaVisual.innerHTML = `Taxa de entrega: <strong>R$ ${taxaEntregaAtual.toFixed(2).replace('.', ',')}</strong>`;
                 spanTaxaVisual.style.color = "#333";
             } else {
-                spanTaxaVisual.innerHTML = (inputBairro && inputBairro.value.trim() === "") ? `Digite o bairro para calcular a taxa de entrega` : `Taxa de entrega: <strong>Grátis / A combinar</strong>`;
+                spanTaxaVisual.innerHTML = (inputBairro && inputBairro.value.trim() === "") ? `Selecione o bairro para calcular a taxa de entrega` : `Taxa de entrega: <strong>Grátis / A combinar</strong>`;
                 spanTaxaVisual.style.color = (inputBairro && inputBairro.value.trim() === "") ? "#888" : "#27ae60";
             }
         }
@@ -214,7 +256,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
     if (inputQuantidade) inputQuantidade.addEventListener('input', gerarCamposDeSabores);
     if (selectBebida) selectBebida.addEventListener('change', calcularTotalGeral);
-    if (inputBairro) inputBairro.addEventListener('input', calcularTotalGeral);
+    if (inputBairro) inputBairro.addEventListener('change', calcularTotalGeral);
 });
 
 // Envio de Pedido e Rastreio
@@ -280,7 +322,8 @@ document.addEventListener("DOMContentLoaded", function() {
             const telefoneCliente = document.getElementById('clientPhone')?.value.trim() || ''; 
             const quantidade = document.getElementById('pizzaQuantity').value;
             const endereco = document.getElementById('clientAddress').value.trim();
-            const bairro = document.getElementById('clientNeighborhood').value.trim();
+            const bairroBruto = document.getElementById('clientNeighborhood').value.trim();
+            const bairro = bairroBruto === 'Balcão' ? 'Balcão' : formatarNomeBairro(bairroBruto);
             const formaPagamento = document.getElementById('paymentMethod').value;
             
             let saboresArray = [];
